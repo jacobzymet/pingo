@@ -3,6 +3,10 @@
   const $ = (id) => document.getElementById(id);
   const state = {
     ready: false,
+    elevated: false,
+    endpoints: "",
+    verification: null,
+    probe: null,
     profiles: [],
     selected: null,
     job: {},
@@ -28,7 +32,7 @@
     logPollAt: 0,
   };
   const labels = {
-    idle: "Ready",
+    idle: "No activity",
     starting: "Starting",
     connecting: "Connecting",
     connected: "Connected",
@@ -40,6 +44,35 @@
     failed: "Failed",
   };
   const profile = () => state.profiles.find((p) => p.id === state.selected);
+  const endpointKey = (p) => p ? JSON.stringify([p.id, p.bind, p.peer, p.key_file]) : "";
+  const setText = (id, text) => {
+    const el = $(id);
+    if (el.textContent !== text) el.textContent = text;
+  };
+  function renderVerification() {
+    const result = state.verification;
+    const status = state.probe ? "testing" : result?.status || "manual";
+    const title = {
+      manual: "Peer test not run", testing: "Testing peer…",
+      pass: "Peer test passed", fail: "Peer test failed", stopped: "Peer test stopped",
+    }[status];
+    const detail = state.probe
+      ? "Waiting for the authenticated handshake."
+      : result?.status === "pass"
+        ? `Verified at ${time(result.at)}. Direct mode only.`
+        : "Start Receive on the other computer first.";
+    $("peer-verification").dataset.status = status;
+    setText("peer-verification-title", title);
+    setText("peer-verification-detail", detail);
+    $("peer-test-result").dataset.status = result?.status || "manual";
+    setText("peer-test-result", state.probe ? detail : result?.status === "pass"
+      ? `Verified ${result.peer} at ${time(result.at)}. Authenticated ICMP worked in both directions. This does not verify larger transfers, VPN routing or an Internet exit.`
+      : result?.status === "fail"
+        ? "Peer test failed. Start Receive on the other computer and review the activity log and network guidance."
+        : result?.status === "stopped"
+          ? "Peer test stopped; reachability was not verified."
+          : "Not tested. This checks direct mode, not a VPN responder or Internet exit.");
+  }
   const bytes = (value) => {
     const n = Number(value) || 0;
     if (n < 1024) return `${n} B`;
@@ -103,14 +136,15 @@
   function renderControls() {
     const p = profile(),
       running = Boolean(state.job.running),
-      busy = running || state.launching;
+      busy = running || state.launching,
+      noNetwork = !p || busy || !state.elevated;
     document.querySelectorAll(".network-action").forEach((b) => {
-      b.disabled = !p || busy;
+      b.disabled = noNetwork;
     });
-    $("send-file").disabled = !p || busy || !state.file;
+    $("send-file").disabled = noNetwork || !state.file;
     const messageBytes = new TextEncoder().encode($("message").value).length;
     const oversized = messageBytes > 60000;
-    $("send-message").disabled = !p || busy || !messageBytes || oversized;
+    $("send-message").disabled = noNetwork || !messageBytes || oversized;
     $("message").setCustomValidity(
       oversized ? "Keep your message under 60,000 UTF-8 bytes." : "",
     );
@@ -128,17 +162,21 @@
     [
       "new-connection",
       "welcome-create",
+      "welcome-import",
       "import-connection",
       "connection-select",
       "elevate",
     ].forEach((id) => {
       $(id).disabled = busy;
     });
-    $("unlock").disabled = busy || !state.ready;
+    $("unlock").disabled = busy || !state.ready || !state.elevated;
     $("stop").disabled = !running || state.job.state === "stopping";
     document.body.dataset.configured = Boolean(p);
     $("welcome").hidden = Boolean(p) || state.view === "check";
-    $("peer-link").hidden = !p;
+    $("peer-link").hidden = !p || state.view === "check";
+    $("peer-verification").hidden = state.view !== "direct";
+    $("local-network").hidden = state.view === "check";
+    renderVerification();
     $("local-ip").textContent = p
       ? p.bind === "0.0.0.0"
         ? "All interfaces"
@@ -188,11 +226,17 @@
     $("file-limit").textContent = p
       ? `${bytes(p.max_file_bytes)} maximum`
       : "64 MiB per file by default";
-    $("status").textContent = state.ready
-      ? p
-        ? labels[state.job.state] || "Ready"
-        : "Setup needed"
-      : "Desktop window required";
+    const activeLabel = running && state.job.state === "connected" && {
+      file: "Transferring file", message: "Sending message", listen: "Receiving",
+      vpn: "VPN connected",
+    }[state.job.action];
+    const activityLabel = state.job.action === "probe" && !running && state.job.state === "completed"
+      ? labels.idle : activeLabel || labels[state.job.state] || labels.idle;
+    const status = !state.ready ? "Desktop window required"
+      : !p ? "Setup needed"
+      : !state.elevated && !running ? "Network access required"
+      : activityLabel;
+    setText("status", status);
     $("status").dataset.state = state.job.state || "idle";
     $("operation").hidden = !running && !state.job.progress;
     $("operation").dataset.state = state.job.state || "idle";
@@ -254,7 +298,7 @@
     if (changed || before !== selected) {
       $("connection-select").replaceChildren();
       if (!profiles.length)
-        $("connection-select").add(new Option("No connection yet", ""));
+        $("connection-select").add(new Option("No saved peer", ""));
       for (const p of profiles)
         $("connection-select").add(new Option(p.name, p.id));
       $("connection-select").value = selected || "";
@@ -262,9 +306,12 @@
       if (selected && before !== selected) $("local-network").open = false;
       state.checks = null;
       state.checkRequest++;
-      $("peer-test-result").textContent =
-        "Not tested. This checks direct mode, not a VPN responder or Internet exit.";
-      $("peer-test-result").dataset.status = "manual";
+      const key = endpointKey(profile());
+      if (key !== state.endpoints) {
+        state.endpoints = key;
+        state.verification = null;
+        state.probe = null;
+      }
       void refreshChecks();
     }
   }
@@ -295,12 +342,10 @@
       ? `${failed} setup check${failed === 1 ? "" : "s"} failed`
       : warnings
         ? `${warnings} setup warning${warnings === 1 ? "" : "s"}`
-        : "Local checks complete · peer unverified";
+        : "Local checks complete";
     $("setup-result-count").textContent = failed ? `· ${failed} failed` : "";
     $("setup-result-count").dataset.status = failed ? "fail" : "manual";
     if (failed) $("setup-results").open = true;
-    $("health-detail").textContent =
-      "VPN-only results affect VPN. Review checks and test peer connection in Settings.";
   }
   async function refreshChecks() {
     if (!profile()) return null;
@@ -310,7 +355,6 @@
     $("health-title").textContent = state.job.running
       ? "Stop the current activity to run local checks"
       : "Checking this computer…";
-    $("health-detail").textContent = "Peer reachability has not been tested.";
     $("checks").textContent = $("health-title").textContent;
     if (state.job.running) return null;
     try {
@@ -325,7 +369,6 @@
         $("health-title").textContent = "Setup check failed to run";
         $("setup-result-count").textContent = "· Check failed to run";
         $("setup-result-count").dataset.status = "fail";
-        $("health-detail").textContent = error.message;
         $("checks").textContent = error.message;
       }
       return null;
@@ -350,12 +393,12 @@
   function addEvents(events) {
     for (const e of events) {
       state.seq = Math.max(state.seq, e.seq);
-      if (e.event === "peer_verified" && e.peer === profile()?.peer)
-        $("peer-test-result").dataset.status = "pass";
-      if (e.event === "peer_verified" && e.peer === profile()?.peer)
-        $("peer-test-result").textContent =
-          `Verified ${e.peer} at ${time(e.at)}. Authenticated ICMP worked in both directions. ` +
-          "This does not verify larger transfers, VPN routing or an Internet exit.";
+      if (e.event === "peer_verified" && state.probe &&
+          state.probe.key === state.endpoints && e.seq > state.probe.after &&
+          e.peer === profile()?.peer) {
+        state.verification = { status: "pass", peer: e.peer, at: e.at };
+        state.probe = null;
+      }
       if (e.event === "traffic") {
         state.packets.push(e);
         if (state.packets.length > 120) state.packets.shift();
@@ -468,8 +511,9 @@
     try {
       const s = await api("snapshot", state.seq);
       state.job = s.job;
-      updateProfiles(s.profiles, s.selected);
       state.platform = s.platform;
+      state.elevated = Boolean(s.elevated);
+      updateProfiles(s.profiles, s.selected);
       state.localAddresses = s.local_addresses || [];
       renderAddresses(s.interfaces || state.localAddresses.map((address) => ({
         name: "Network adapter", address, up: null,
@@ -502,11 +546,11 @@
           shownError = key;
         }
       }
-      if (s.job.action === "probe" && ["failed", "stopped"].includes(s.job.state)) {
-        $("peer-test-result").dataset.status = s.job.state === "failed" ? "fail" : "manual";
-        $("peer-test-result").textContent = s.job.state === "failed"
-          ? "Peer test failed. Start Receive on the peer and review the activity log and network guidance."
-          : "Peer test stopped; reachability was not verified.";
+      if (state.probe?.accepted && s.job.action === "probe" && !s.job.running) {
+        if (["failed", "stopped"].includes(s.job.state))
+          state.verification = { status: s.job.state === "failed" ? "fail" : "stopped" };
+        // No verified event (for example, if it left the buffer) must never imply success.
+        state.probe = null;
       }
       renderControls();
       if (state.view === "check" && $("app-logs").open && Date.now() - state.logPollAt > 2000)
@@ -518,12 +562,13 @@
     }
   }
   function showView(name) {
+    if (name !== state.view) $("workspace").scrollTop = 0;
     state.view = name;
     document.body.dataset.view = name;
     document.querySelectorAll(".view").forEach((el) => {
       el.hidden = el.id !== `view-${name}`;
     });
-    document.querySelectorAll("[data-view]").forEach((b) => {
+    document.querySelectorAll("nav button[data-view]").forEach((b) => {
       if (b.dataset.view === name) b.setAttribute("aria-current", "page");
       else b.removeAttribute("aria-current");
     });
@@ -533,7 +578,7 @@
       check: "Setup & recovery",
     }[name];
     $("page-description").textContent = {
-      direct: "Send from one computer. Receive on the other.",
+      direct: "Messages and files between two computers.",
       vpn: "Connect both computers with the same key in VPN mode.",
       check: "Check this computer or restore network access.",
     }[name];
@@ -545,8 +590,8 @@
     state.interfaceSignature = signature;
     const primary = interfaces.find((i) => i.address === profile()?.bind) ||
       interfaces.find((i) => i.up && !i.loopback);
-    $("address-title").textContent = primary
-      ? `This computer · ${primary.address}` : "This computer’s IPv4 addresses";
+    $("address-title").textContent = primary && profile()?.bind === "0.0.0.0"
+      ? `Local IPv4 addresses · ${primary.address}` : "Local IPv4 addresses";
     $("address-count").textContent = `${interfaces.length} address${interfaces.length === 1 ? "" : "es"}`;
     $("address-note").textContent = error ||
       "Choose an address reachable from your peer. “Use” fills in this computer’s address.";
@@ -734,15 +779,23 @@
         }
       }
       if (kind === "probe") {
-        $("peer-test-result").dataset.status = "manual";
-        $("peer-test-result").textContent = "Testing the authenticated ICMP handshake…";
+        state.probe = { key: state.endpoints, after: state.seq };
+        state.verification = null;
+        renderVerification();
       }
       await api("start", state.selected, kind, payload);
+      if (kind === "probe" && state.probe) state.probe.accepted = true;
       state.job = { running: true, state: "starting", action: kind };
       shownError = "";
       $("toast").hidden = true;
       renderControls();
       await poll();
+    } catch (error) {
+      if (kind === "probe" && state.probe) {
+        state.probe = null;
+        state.verification = { status: "fail" };
+      }
+      throw error;
     } finally {
       state.launching = false;
       renderControls();
@@ -752,6 +805,7 @@
     $("show-logs").onclick = () => {
       showView("check");
       $("app-logs").open = true;
+      $("app-logs").querySelector("summary").focus();
       $("app-logs").scrollIntoView({ block: "start" });
     };
     $("app-logs").ontoggle = () => { if ($("app-logs").open) void refreshLogs(); };
@@ -786,7 +840,7 @@
         document.querySelector(`[data-view="${view}"]`).focus();
       } else if (!$(command).disabled) $(command).click();
     });
-    document.querySelectorAll("[data-view]").forEach((b) => {
+    document.querySelectorAll("nav button[data-view]").forEach((b) => {
       b.onclick = () => showView(b.dataset.view);
     });
     const tabs = [...document.querySelectorAll("[data-task]")];
@@ -852,6 +906,7 @@
         await api("select_connection", $("connection-select").value);
         await poll();
       });
+    $("welcome-import").onclick = () => $("import-connection").click();
     $("import-connection").onclick = () =>
       action($("import-connection"), async () => {
         const path = await api("choose", "config");
@@ -957,8 +1012,10 @@
     $("review-checks").onclick = () => {
       $("setup-results").open = true;
       showView("check");
+      $("setup-results").querySelector("summary").focus();
     };
-    $("test-peer").onclick = () => action($("test-peer"), () => start("probe"));
+    for (const id of ["test-peer", "test-peer-inline"])
+      $(id).onclick = () => action($(id), () => start("probe"));
     $("unlock").onclick = () =>
       action($("unlock"), async () => {
         if (

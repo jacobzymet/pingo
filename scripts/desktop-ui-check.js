@@ -4,6 +4,7 @@ async (page) => {
     let profiles = [],
       selected = null,
       seq = 0;
+    let elevated = true;
     let job = { state: "idle", running: false, action: null };
     const events = [];
     const defaultChecks = [
@@ -14,6 +15,8 @@ async (page) => {
     let checks = defaultChecks;
     window.fixtureChecks = (value) => { checks = value || defaultChecks; };
     window.fixtureStarts = [];
+    window.fixtureElevated = (enabled) => { elevated = enabled; };
+    window.fixtureReplacePeer = (peer) => { profiles = [{ ...profiles[0], peer }]; };
     const interfaces = [
       { name: "Ethernet", address: "192.168.1.10", up: true },
       { name: "Wi-Fi", address: "10.0.0.10", up: false },
@@ -33,7 +36,7 @@ async (page) => {
           ok({
             version: "0.3.0",
             platform: "win32",
-            elevated: true,
+            elevated,
             profiles,
             selected,
             job,
@@ -123,6 +126,7 @@ async (page) => {
   });
   await page.goto("http://127.0.0.1:8766/");
   await page.getByRole("status").filter({ hasText: "Setup needed" }).waitFor();
+  await page.locator("#local-network summary").click();
   if ((await page.locator(".address-row").count()) !== 4)
     throw Error("Missing adapter addresses");
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -130,6 +134,7 @@ async (page) => {
   if ((await page.locator("#profile-bind").inputValue()) !== "10.77.0.1")
     throw Error("Adapter address did not fill setup");
   await page.keyboard.press("Escape");
+  await page.locator("#local-network summary").click();
   if (await page.locator("#view-direct").isVisible())
     throw Error("Unconfigured actions were visible");
   await page.keyboard.press("Control+3");
@@ -163,6 +168,22 @@ async (page) => {
   if (await page.locator("#local-network").evaluate((element) => element.open))
     throw Error("Address inventory should collapse after setup");
   await page.locator("#health-title").filter({ hasText: "1 setup warning" }).waitFor();
+  await page.getByText("Peer test not run", { exact: true }).waitFor();
+  if ((await page.locator("#status").textContent()).includes("Ready"))
+    throw Error("An unverified peer was described as ready");
+  await page.evaluate(() => window.fixtureElevated(false));
+  await page.getByText("Network access required", { exact: true }).waitFor();
+  if (!(await page.getByRole("button", { name: "Test peer", exact: true }).isDisabled()))
+    throw Error("Peer test stayed enabled without network permission");
+  await page.evaluate(() => window.fixtureElevated(true));
+  await page.getByRole("button", { name: "Test peer", exact: true }).click();
+  await page.getByText("Peer test passed", { exact: true }).waitFor();
+  await page.evaluate(() => {
+    window.fixtureReplacePeer("192.0.2.30");
+    window.fixtureEmit({ event: "peer_verified", peer: "192.0.2.20" });
+  });
+  await page.getByText("Peer test not run", { exact: true }).waitFor();
+  await page.evaluate(() => window.fixtureReplacePeer("192.0.2.20"));
   if (await page.locator("#trace").isVisible())
     throw Error("Packet trace should start collapsed");
   if (

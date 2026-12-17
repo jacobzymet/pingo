@@ -13,7 +13,7 @@
   </head>
   <body data-configured="false">
     <div class="app">
-      <aside class="app-bar" aria-label="Pingo sidebar">
+      <header class="app-bar" aria-label="Pingo">
         <div class="brand">
           <svg class="brand-mark" viewBox="0 0 28 28" aria-hidden="true">
             <path d="M4 5h8v8H4zM16 15h8v8h-8z" fill="currentColor" />
@@ -26,7 +26,6 @@
           </svg>
           <span>Pingo</span>
         </div>
-        <p class="sidebar-label">Workspace</p>
         <nav aria-label="Workspace">
           <button
             data-view="direct"
@@ -54,10 +53,9 @@
           </button>
         </nav>
         <div class="connection-tools" aria-label="Connection management">
-          <p class="sidebar-label">Connection</p>
           <label class="sr-only" for="connection-select">Your connection</label>
           <select id="connection-select">
-            <option value="">No connection yet</option>
+            <option value="">No saved peer</option>
           </select>
           <div class="connection-actions">
             <button id="edit-connection" class="small-button" disabled>
@@ -79,20 +77,14 @@
             </button>
           </div>
         </div>
-        <div class="sidebar-note">
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <rect x="5" y="8" width="10" height="8" rx="2" />
-            <path d="M7 8V6a3 3 0 0 1 6 0v2" />
-          </svg>
-          <span>Peer-to-peer<br /><small>Encrypted over ICMP</small></span>
-        </div>
-      </aside>
-      <main>
+      </header>
+      <main id="workspace">
+        <div class="workspace-shell">
         <header class="page-header">
           <div>
             <h1 id="page-title">Send &amp; receive</h1>
             <p id="page-description" class="muted">
-              Send from one computer. Receive on the other.
+              Messages and files between two computers.
             </p>
           </div>
           <span id="status" class="status" role="status">
@@ -121,75 +113,80 @@
             class="icon-button"
             aria-label="Dismiss notification"
           >
-            ×
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" /></svg>
           </button>
         </div>
-        <section
-          id="peer-link"
-          class="peer-link"
-          aria-label="Connection endpoints"
-          hidden
-        >
-          <div>
-            <span class="eyebrow">This computer</span>
-            <strong id="local-ip">Not configured</strong>
+        <section id="peer-link" class="peer-link" aria-label="Connection endpoints" hidden>
+          <div class="pair-endpoints">
+            <div class="endpoint">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8m-4-4v4" />
+              </svg>
+              <div><span>This computer</span><strong id="local-ip">Not configured</strong></div>
+            </div>
+            <svg class="pair-connector" viewBox="0 0 28 24" aria-hidden="true">
+              <path d="M3 8h22l-4-4M25 16H3l4 4" />
+            </svg>
+            <div class="endpoint">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8m-4-4v4" />
+              </svg>
+              <div><span>Other computer</span><strong id="peer-ip">Not configured</strong></div>
+            </div>
           </div>
-          <div class="link-line" aria-hidden="true"><span>↔</span></div>
-          <div>
-            <span class="eyebrow">Other computer</span>
-            <strong id="peer-ip">Add a connection</strong>
+          <div id="peer-verification" class="peer-verification" data-status="manual">
+            <div>
+              <strong id="peer-verification-title" aria-live="polite">Peer test not run</strong>
+              <p id="peer-verification-detail">Start Receive on the other computer first.</p>
+            </div>
+            <button id="test-peer-inline" class="network-action" disabled>Test peer</button>
           </div>
           <button id="pair-connection" class="text-button" disabled>
             Set up other computer
           </button>
         </section>
+        <div class="connection-details">
+          <details id="local-network" class="local-network">
+            <summary><span id="address-title">This computer’s IPv4 addresses</span> <span id="address-count"></span></summary>
+            <div class="address-heading">
+              <p id="address-note">Choose an address reachable from your peer. “Use” fills in this computer’s address.</p>
+              <button id="refresh-addresses" class="small-button">Refresh</button>
+            </div>
+            <div id="machine-addresses" class="local-addresses" aria-live="polite"></div>
+          </details>
+          <section id="connection-health" class="connection-health" hidden aria-label="Local setup checks">
+            <strong id="health-title">Checking this computer…</strong>
+            <button id="review-checks" class="text-button">Review checks</button>
+          </section>
+        </div>
         <div class="workbench">
           <div class="primary-pane">
-            <details id="local-network" class="local-network" open>
-              <summary><span id="address-title">This computer’s IPv4 addresses</span> <span id="address-count"></span></summary>
-              <div class="address-heading">
-                <p id="address-note">Choose an address reachable from your peer. “Use” fills in this computer’s address.</p>
-                <button id="refresh-addresses" class="small-button">Refresh</button>
-              </div>
-              <div id="machine-addresses" class="local-addresses" aria-live="polite"></div>
-            </details>
             <section id="welcome" class="welcome">
               <div class="welcome-intro">
-                <svg
-                  class="welcome-symbol"
-                  viewBox="0 0 64 48"
-                  aria-hidden="true"
-                >
+                <svg class="welcome-symbol" viewBox="0 0 64 48" aria-hidden="true">
                   <rect x="2" y="4" width="20" height="28" rx="3" />
                   <rect x="42" y="16" width="20" height="28" rx="3" />
                   <path d="M22 14h13v12h7M42 34H29V22h-7M8 26h8m32 12h8" />
                 </svg>
-                <h2>Connect another computer</h2>
-                <p>
-                  Add a peer to send messages, transfer files, or connect a VPN
-                  tunnel.
-                </p>
-                <button id="welcome-create" class="primary">
-                  Add a connection
-                </button>
-                <span class="muted"
-                  >Have a configuration? Choose Import in the sidebar.</span
-                >
+                <h2>Pair two computers</h2>
+                <p>Use their reachable IPv4 addresses and one shared key. You can then send messages and files directly.</p>
+                <div class="welcome-actions">
+                  <button id="welcome-create" class="primary">Add a connection</button>
+                  <button id="welcome-import" class="secondary">Import a setup…</button>
+                </div>
               </div>
-
-            </section>
-            <section id="connection-health" class="connection-health" role="status" hidden>
-              <div>
-                <strong id="health-title">Checking this computer…</strong>
-                <p id="health-detail">Peer reachability has not been tested.</p>
-              </div>
-              <button id="review-checks" class="text-button">Review checks</button>
+              <ol class="setup-steps" aria-label="How pairing works">
+                <li><strong>Save a connection</strong><span>Enter the other computer’s address and generate or select a shared key.</span></li>
+                <li><strong>Set up the other computer</strong><span>Send the matching setup privately, then import it there.</span></li>
+                <li><strong>Start Receive</strong><span>Leave Receive running there. Test the peer or send from here.</span></li>
+              </ol>
             </section>
             <section
               id="operation"
               class="operation"
               hidden
               aria-label="Current activity"
+              tabindex="-1"
             >
               <div>
                 <strong id="operation-label">Connecting…</strong
@@ -324,7 +321,9 @@
                 hidden
               >
                 <div class="receive-intro">
-                  <div class="receive-symbol" aria-hidden="true">↓</div>
+                  <svg class="receive-symbol" viewBox="0 0 32 32" aria-hidden="true">
+                    <path d="M16 5v15m-5-5 5 5 5-5M7 21v5h18v-5" />
+                  </svg>
                   <h2 id="receive-title">Receive from your peer.</h2>
                   <p id="receive-copy">
                     Keep this window open while the other computer sends.
@@ -505,7 +504,7 @@
                   </p>
                 </div>
               </details>
-              <section class="card">
+              <section class="card" id="test-section">
                 <h2>Test peer connection</h2>
                 <p class="muted">
                   Start Receive on the other computer, then test from here. This
@@ -609,6 +608,7 @@
                 </p>
               </details>
             </section>
+          </div>
           <aside
             id="inspection"
             class="inspection"
@@ -632,7 +632,7 @@
               <summary class="trace-summary">
                 <h2>Packet trace</h2>
                 <span id="trace-state">Waiting</span
-                ><span class="trace-chevron" aria-hidden="true">⌄</span>
+                ><svg class="trace-chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m7 5 5 5-5 5" /></svg>
               </summary>
               <div class="trace-heading">
                 <div class="trace-tools">
@@ -685,7 +685,7 @@
               </p>
             </details>
           </aside>
-          </div>
+        </div>
         </div>
       </main>
       <footer class="app-footer">
@@ -696,17 +696,14 @@
     <dialog id="connection-dialog" aria-labelledby="connection-dialog-title">
       <form id="connection-form">
         <div class="dialog-heading">
-          <div>
-            <p class="eyebrow">Peer setup</p>
-            <h2 id="connection-dialog-title">Add a connection</h2>
-          </div>
+          <h2 id="connection-dialog-title">Add a connection</h2>
           <button
             id="close-dialog"
             class="icon-button"
             type="button"
             aria-label="Close connection setup"
           >
-            ×
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" /></svg>
           </button>
         </div>
         <p class="muted">

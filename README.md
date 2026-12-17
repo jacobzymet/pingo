@@ -10,6 +10,8 @@ in **both** directions. A shared LAN is a good place to start. Pingo does not
 traverse NAT, support IPv6, or connect more than two peers. Encryption protects
 the contents; it doesn't disguise the traffic.
 
+![Pingo’s Send and receive workspace showing two sample peers, a Test peer button, a message composer, and the activity panel](docs/images/pingo-send-receive.png)
+
 ## Start here
 
 | To… | Go to |
@@ -50,6 +52,10 @@ cd pingo
    start **Receive** on A. Run only one Pingo instance per endpoint and key.
 
 No virtual adapter, DNS change, or VPN configuration is needed for a message or file.
+
+![Pingo in dark mode showing a file transfer in progress, with the bytes sent, progress bar, and Stop button](docs/images/pingo-file-transfer-dark.png)
+
+*An in-progress file transfer in dark mode. Both screenshots use sample data.*
 
 ## Send from a terminal
 

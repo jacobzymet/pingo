@@ -3,7 +3,6 @@
 import argparse
 import ctypes
 import functools
-import ipaddress
 import json
 import os
 import re
@@ -21,41 +20,9 @@ from .app_log import AppLog
 from .config import Config, generate_key
 from .diagnostics import address_checks, local_network_checks, storage_checks, vpn_checks
 from .interfaces import local_ipv4
+from .local_storage import atomic_write
 from .permissions import desktop_owner, private_directory, private_file
-
-PROFILE_FIELDS = {
-    "name",
-    "peer",
-    "bind",
-    "key_file",
-    "receive_dir",
-    "retry_seconds",
-    "attempts",
-    "max_file_bytes",
-    "max_receive_bytes",
-    "reconnects",
-    "resume_retention",
-    "wintun_dll",
-    "address",
-    "interface",
-    "routes",
-    "allowed_source",
-    "dns",
-    "no_dns",
-    "default_route",
-    "kill_switch",
-    "vpn_listen",
-}
-CONFIG_FIELDS = {
-    "peer",
-    "bind",
-    "key_file",
-    "receive_dir",
-    "retry_seconds",
-    "attempts",
-    "max_file_bytes",
-    "max_receive_bytes",
-}
+from .profiles import CONFIG_FIELDS, ConnectionStore, config_for, config_text
 
 
 def data_directory():
@@ -76,23 +43,6 @@ def elevated():
     if sys.platform == "win32":
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     return hasattr(os, "geteuid") and os.geteuid() == 0
-
-
-def atomic_write(path, text):
-    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as stream:
-            private_file(temporary)
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def config_text(profile):
-    return "".join(f"{key} = {json.dumps(profile[key])}\n" for key in sorted(CONFIG_FIELDS))
 
 
 def error_hint(text):
@@ -177,8 +127,6 @@ class Desktop:
                 raise ValueError("private storage files must not be symbolic links")
             if path.is_file():
                 private_file(path)
-        self.profiles = {}
-        self.selected = None
         self.window = None
         self.process = None
         self.job = {"state": "idle", "action": None, "error": None}
@@ -197,7 +145,9 @@ class Desktop:
         self.local_addresses = []
         self.interfaces_error = ""
         self.refresh_addresses()
-        self._load()
+        self.connections = ConnectionStore(
+            self.root, lambda text: self._event({"event": "log", "level": "warning", "text": text})
+        )
 
     def refresh_addresses(self):
         try:
@@ -212,58 +162,26 @@ class Desktop:
         self.interfaces_checked = time.monotonic()
         return {"interfaces": self.interfaces, "error": self.interfaces_error}
 
-    def _load(self):
-        path = self.root / "connections.json"
-        if path.exists():
-            try:
-                value = json.loads(path.read_text(encoding="utf-8"))
-                self.profiles = value["profiles"]
-                self.selected = value.get("selected")
-                if not isinstance(self.profiles, dict):
-                    raise ValueError("invalid saved connections")
-                for identifier, profile in self.profiles.items():
-                    self._config_path(identifier)
-                    if not isinstance(profile, dict) or profile.get("id") != identifier:
-                        raise ValueError("invalid saved connection")
-                    if set(profile) != PROFILE_FIELDS | {"id"}:
-                        raise ValueError("incomplete saved connection; import its TOML settings")
-                    self._config(profile)
-                if self.selected not in self.profiles:
-                    self.selected = next(iter(self.profiles), None)
-            except (ValueError, KeyError, TypeError) as exc:
-                self.profiles = {}
-                self.selected = None
-                self._event({"event": "log", "level": "error", "text": str(exc)})
+    @property
+    def profiles(self):
+        return self.connections.profiles
 
-    def _save(self, profiles=None, selected=None):
-        atomic_write(
-            self.root / "connections.json",
-            json.dumps(
-                {
-                    "profiles": self.profiles if profiles is None else profiles,
-                    "selected": self.selected if selected is None else selected,
-                },
-                indent=2,
-            ),
-        )
+    @property
+    def selected(self):
+        return self.connections.selected
 
     def _config(self, profile):
-        return Config.from_data({key: profile[key] for key in CONFIG_FIELDS}, self.root)
+        return config_for(profile, self.root)
 
     def _idle(self):
         if self.process is not None:
             raise RuntimeError("Stop the current activity before changing the connection.")
 
     def _profile(self, identifier):
-        if identifier not in self.profiles:
-            raise ValueError("Choose or create a connection first.")
-        return self.profiles[identifier]
+        return self.connections.get(identifier)
 
     def _config_path(self, identifier):
-        # Never accept a filesystem path as an identifier.
-        if not re.fullmatch(r"[0-9a-f]{32}", identifier):
-            raise ValueError("invalid connection identity")
-        return self.root / (identifier + ".toml")
+        return self.connections.config_path(identifier)
 
     def _event(self, event):
         with self.lock:
@@ -318,71 +236,7 @@ class Desktop:
     def save_profile(self, data):
         with self.lock:
             self._idle()
-            if not isinstance(data, dict) or set(data) - PROFILE_FIELDS - {"id"}:
-                raise ValueError("invalid connection settings")
-            identifier = data.get("id") or uuid.uuid4().hex
-            target = self._config_path(identifier)
-            defaults = {
-                "name": "My connection",
-                "bind": "0.0.0.0",
-                "receive_dir": str(self.root / "received"),
-                "retry_seconds": 0.75,
-                "attempts": 8,
-                "max_file_bytes": 64 * 1024**2,
-                "max_receive_bytes": 256 * 1024**2,
-                "reconnects": 10,
-                "resume_retention": 86400,
-                "wintun_dll": "",
-                "address": "10.77.0.1/30",
-                "interface": "pingo0",
-                "routes": [],
-                "allowed_source": [],
-                "dns": [],
-                "no_dns": False,
-                "default_route": False,
-                "kill_switch": None,
-                "vpn_listen": False,
-            }
-            profile = {**defaults, **data, "id": identifier}
-            if not isinstance(profile["name"], str) or not profile["name"].strip():
-                raise ValueError("Give this connection a name.")
-            profile["name"] = profile["name"].strip()[:80]
-            for field in ("key_file", "receive_dir"):
-                if not isinstance(profile.get(field), str) or not profile[field].strip():
-                    raise ValueError(f"Choose a {field.replace('_', ' ')}.")
-                profile[field] = str(Path(profile[field]).expanduser().resolve())
-            for field, low, high in (("reconnects", 0, 20), ("resume_retention", 60, 604800)):
-                if type(profile[field]) is not int or not low <= profile[field] <= high:
-                    raise ValueError(f"{field} must be {low}..{high}")
-            ipaddress.IPv4Interface(profile["address"])
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,15}", profile["interface"]):
-                raise ValueError("Interface name must contain 1..15 letters, numbers, '_' or '-'.")
-            for field in ("routes", "allowed_source", "dns"):
-                if not isinstance(profile[field], list) or len(profile[field]) > 32:
-                    raise ValueError(f"{field} must be a list of at most 32 addresses")
-                for item in profile[field]:
-                    (ipaddress.IPv4Address if field == "dns" else ipaddress.IPv4Network)(item)
-            for field in ("no_dns", "default_route", "vpn_listen"):
-                if type(profile[field]) is not bool:
-                    raise ValueError(f"invalid {field}")
-            if profile["kill_switch"] is not None and type(profile["kill_switch"]) is not bool:
-                raise ValueError("invalid kill switch setting")
-            if not isinstance(profile["wintun_dll"], str):
-                raise ValueError("invalid driver path")
-            # Validate a temporary config without altering a working saved connection on failure.
-            temporary = self.root / (uuid.uuid4().hex + ".toml")
-            try:
-                atomic_write(temporary, config_text(profile))
-                config = Config.load(temporary)
-                config.key()
-                atomic_write(target, config_text(profile))
-            finally:
-                temporary.unlink(missing_ok=True)
-            profiles = {**self.profiles, identifier: profile}
-            self._save(profiles, identifier)
-            self.profiles = profiles
-            self.selected = identifier
-            return profile
+            return self.connections.save(data)
 
     def check(self, identifier):
         self._idle()
@@ -665,10 +519,7 @@ class Api:
     def select_connection(self, identifier):
         with self._desktop.lock:
             self._desktop._idle()
-            self._desktop._profile(identifier)
-            self._desktop.selected = identifier
-            self._desktop._save()
-        return identifier
+            return self._desktop.connections.select(identifier)
 
     @bridge_action
     def choose(self, kind):

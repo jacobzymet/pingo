@@ -5,7 +5,10 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .local_storage import read_regular
 from .permissions import private_file
+
+MAX_CONFIG_BYTES = 64 * 1024
 
 
 @dataclass(frozen=True)
@@ -21,8 +24,7 @@ class Config:
 
     @classmethod
     def load(cls, path: Path) -> "Config":
-        with path.open("rb") as stream:
-            data = tomllib.load(stream)
+        data = tomllib.loads(read_regular(path, MAX_CONFIG_BYTES).decode("utf-8"))
         return cls.from_data(data, path.resolve().parent)
 
     @classmethod
@@ -48,7 +50,6 @@ class Config:
         data["key_file"] = root / data["key_file"]
         data["receive_dir"] = root / data.get("receive_dir", "received")
         config = cls(**data)
-        ipaddress.IPv4Address(config.peer)
         ipaddress.IPv4Address(config.bind)
         peer = ipaddress.IPv4Address(config.peer)
         if peer.is_unspecified or peer.is_multicast or int(peer) == 0xFFFFFFFF:

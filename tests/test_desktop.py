@@ -77,9 +77,10 @@ def test_invalid_edit_preserves_saved_connection(desktop):
 
 
 def test_failed_save_preserves_displayed_and_persisted_connection(desktop, monkeypatch):
-    from pingo import desktop as module
+    from pingo import profiles as module
 
     profile = connection(desktop)
+    original_cache = desktop._config_path(profile["id"]).read_bytes()
     original = module.atomic_write
 
     def fail(path, text):
@@ -90,6 +91,7 @@ def test_failed_save_preserves_displayed_and_persisted_connection(desktop, monke
     monkeypatch.setattr(module, "atomic_write", fail)
     assert not Api(desktop).save_connection({**profile, "peer": "192.0.2.99"})["ok"]
     assert desktop.profiles[profile["id"]] == profile
+    assert desktop._config_path(profile["id"]).read_bytes() == original_cache
     restored = Desktop(desktop.root)
     assert restored._config(restored.profiles[profile["id"]]).peer == profile["peer"]
 

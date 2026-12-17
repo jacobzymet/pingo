@@ -448,3 +448,52 @@ def test_inline_desktop_assets_require_no_remote_resources():
     assert "<script src=" not in html and '<link rel="stylesheet"' not in html
     assert "connect-src 'none'" in html
     assert 'id="show-hex" type="checkbox" checked' in html
+
+
+def test_finished_worker_releases_window_even_when_cleanup_fails(desktop):
+    from io import StringIO
+
+    def fail_close():
+        raise BrokenPipeError("input closed")
+
+    def fail_unlink(*, missing_ok):
+        raise PermissionError("file busy")
+
+    closed = []
+    desktop.close_pending = True
+    desktop.window = SimpleNamespace(destroy=lambda: closed.append(True))
+    process = SimpleNamespace(
+        stdin=SimpleNamespace(close=fail_close), stdout=StringIO(), stderr=StringIO(),
+        wait=lambda: 0,
+    )
+    desktop.process = process
+    desktop._watch(process, SimpleNamespace(unlink=fail_unlink))
+    assert desktop.process is None and desktop.job["state"] == "completed"
+    warnings = [item["text"] for item in desktop.events if item.get("level") == "warning"]
+    assert len(warnings) == 2 and closed == [True]
+    assert desktop.closing() is True
+
+
+def test_failed_request_delivery_closes_input_reaps_worker_and_removes_snapshot(
+    desktop, monkeypatch
+):
+    from io import StringIO
+
+    closed = threading.Event()
+
+    def fail_write(_):
+        raise BrokenPipeError("not accepting requests")
+
+    process = SimpleNamespace(
+        stdin=SimpleNamespace(write=fail_write, close=closed.set),
+        stdout=StringIO(), stderr=StringIO(), wait=lambda: 0 if closed.wait(3) else -1,
+    )
+    profile = connection(desktop)
+    monkeypatch.setattr("pingo.desktop.elevated", lambda: True)
+    monkeypatch.setattr("pingo.desktop.subprocess.Popen", lambda *_a, **_kw: process)
+    result = Api(desktop).start(profile["id"], "listen")
+    desktop.monitor.join(5)
+    assert not result["ok"] and closed.is_set()
+    assert not desktop.monitor.is_alive() and desktop.process is None
+    assert desktop.job["state"] == "failed" and "not accepting" in desktop.job["error"]["text"]
+    assert not list(desktop.root.glob("job-*.toml"))

@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
 
 from . import __version__
@@ -420,8 +421,17 @@ class Desktop:
                 target=self._watch, args=(self.process, job_config), daemon=True
             )
             self.monitor.start()
-            self.process.stdin.write(json.dumps({"argv": argv}) + "\n")
-            self.process.stdin.flush()
+            try:
+                self.process.stdin.write(json.dumps({"argv": argv}) + "\n")
+                self.process.stdin.flush()
+            except OSError as exc:
+                # EOF tells a worker that never got its request to stop. The
+                # monitor still owns reaping it and removing the job snapshot.
+                with suppress(OSError):
+                    self.process.stdin.close()
+                self.job["request_failed"] = True
+                self._event({"event": "error", "text": f"Could not start worker activity: {exc}"})
+                raise
             return {"started": action}
 
     def _worker_command(self):
@@ -469,17 +479,31 @@ class Desktop:
         for reader in readers:
             reader.join()
         with self.lock:
+            # The child has exited: an unavailable snapshot file or a broken
+            # pipe must not keep the UI busy or prevent a pending window close.
+            failures = []
+            try:
+                process.stdin.close()
+            except OSError as exc:
+                failures.append(f"closing worker input: {exc}")
             if job_config:
-                job_config.unlink(missing_ok=True)
-            process.stdin.close()
+                try:
+                    job_config.unlink(missing_ok=True)
+                except OSError as exc:
+                    failures.append(f"removing the private job snapshot: {exc}")
             self.process = None
-            self.job["state"] = "completed" if code == 0 else "stopped" if code == 130 else "failed"
+            state = "completed" if code == 0 else "stopped" if code == 130 else "failed"
+            self.job["state"] = "failed" if self.job.pop("request_failed", False) else state
             if code not in (0, 130) and not self.job["error"]:
                 self.job["error"] = {
                     "text": f"Activity exited with code {code}.",
                     "hint": "Read the activity log and run the setup check.",
                 }
             self._event({"event": "state", "state": self.job["state"], "code": code})
+            for failure in failures:
+                self._event({
+                    "event": "log", "level": "warning", "text": f"Worker cleanup: {failure}"
+                })
         if self.close_pending and self.window:
             self.window.destroy()
 
@@ -490,7 +514,7 @@ class Desktop:
                 try:
                     self.process.stdin.write("stop\n")
                     self.process.stdin.flush()
-                except (BrokenPipeError, OSError):
+                except (OSError, ValueError):  # Input may already have been closed.
                     pass
             return {"stopping": self.process is not None}
 

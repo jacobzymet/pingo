@@ -5,6 +5,7 @@ import sys
 import threading
 
 from .cli import main
+from .worker_io import read_request
 
 
 def run():
@@ -16,19 +17,15 @@ def run():
             print(json.dumps({"event": kind, **fields}), flush=True)
 
     try:
-        request = json.loads(sys.stdin.readline())
-        argv = request["argv"]
-        if not isinstance(argv, list) or not all(isinstance(item, str) for item in argv):
-            raise ValueError("invalid desktop request")
-        if not argv or argv[0] not in ("listen", "message", "file", "vpn", "unlock", "probe"):
-            raise ValueError("unsupported desktop operation")
+        argv = read_request(sys.stdin)
 
         def watch_parent():
-            # EOF also stops networking if the desktop disappears unexpectedly.
-            for line in sys.stdin:
-                if line.strip() == "stop":
-                    break
-            stop.set()
+            # Stop is the only follow-up command. EOF, malformed input, and
+            # a broken pipe all signal that the parent can no longer supervise.
+            try:
+                sys.stdin.readline(16)
+            finally:
+                stop.set()
 
         threading.Thread(target=watch_parent, daemon=True).start()
         code = main(argv, events=emit, stop=stop)

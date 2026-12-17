@@ -24,6 +24,7 @@ from .interfaces import local_ipv4
 from .local_storage import atomic_write
 from .permissions import desktop_owner, private_directory, private_file
 from .profiles import CONFIG_FIELDS, ConnectionStore, config_for, config_text
+from .worker_io import OPERATIONS, iter_events
 
 
 def data_directory():
@@ -319,7 +320,7 @@ class Desktop:
         payload = payload or {}
         with self.lock:
             self._idle()
-            if action not in ("listen", "message", "file", "vpn", "unlock", "probe"):
+            if action not in OPERATIONS:
                 raise ValueError("unsupported action")
             if not elevated():
                 raise PermissionError("Network actions require Administrator/root permissions.")
@@ -448,30 +449,18 @@ class Desktop:
             interpreter = interpreter.with_name("python.exe")
         return [str(interpreter), "-m", "pingo.desktop_worker"]
 
-    def _read(self, stream):
-        for line in stream:
-            try:
-                event = json.loads(line)
-                if not isinstance(event, dict) or "event" not in event:
-                    raise ValueError("not an event")
-            except ValueError:
-                text = line.rstrip()
-                event = {
-                    "event": "log",
-                    "level": "error"
-                    if text.startswith("ERROR:")
-                    else "warning"
-                    if text.startswith("WARNING:")
-                    else "info",
-                    "text": text,
-                }
-            self._event(event)
-        stream.close()
+    def _read(self, stream, diagnostics=False):
+        try:
+            with stream:
+                for event in iter_events(stream, diagnostics=diagnostics):
+                    self._event(event)
+        except OSError as exc:
+            self._event({"event": "log", "level": "warning", "text": f"Worker pipe closed: {exc}"})
 
     def _watch(self, process, job_config=None):
         readers = [
-            threading.Thread(target=self._read, args=(stream,), daemon=True)
-            for stream in (process.stdout, process.stderr)
+            threading.Thread(target=self._read, args=(process.stdout,), daemon=True),
+            threading.Thread(target=self._read, args=(process.stderr, True), daemon=True),
         ]
         for reader in readers:
             reader.start()

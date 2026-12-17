@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from .desktop import Api, Desktop, page_html
+from .desktop import Api, Desktop, elevated, page_html
 from .handshake import InitiatorHandshake, respond
 
 
@@ -65,12 +65,25 @@ def run(result_path):
             wait_for("document.getElementById('profile-key').value.length > 0")
             window.evaluate_js("document.getElementById('connection-form').requestSubmit()")
             wait_for("!document.getElementById('connection-dialog').open")
+            wait_for("document.getElementById('peer-ip').textContent === '192.0.2.20'")
             check(
                 "Native key generation and saved connection",
                 """
-                document.getElementById('peer-ip').textContent === '192.0.2.20' &&
-                !document.getElementById('receive').disabled
-            """,
+                document.getElementById('connection-select').selectedOptions[0].textContent
+                    === 'Smoke peer' &&
+                document.getElementById('peer-verification-title').textContent
+                    === 'Peer test not run'
+                """,
+            )
+            network_allowed = json.dumps(elevated())
+            check(
+                "Receive and peer test respect this process's network permissions",
+                f"""
+                Boolean(document.querySelector('#permission-banner[hidden]'))
+                    === {network_allowed} &&
+                !document.getElementById('receive').disabled === {network_allowed} &&
+                !document.getElementById('test-peer-inline').disabled === {network_allowed}
+                """,
             )
             desktop._event({"event": "message", "text": "<script>window.injected=true</script>"})
             desktop._event(
@@ -86,10 +99,12 @@ def run(result_path):
                 }
             )
             wait_for("document.querySelector('#trace pre') !== null")
+            window.evaluate_js("document.getElementById('packet-panel').open = true")
             check(
                 "Hex trace remains visible",
                 """
                 document.querySelector('#trace pre').textContent === '01 23 ab cd' &&
+                document.querySelector('#trace pre').getClientRects().length > 0 &&
                 document.getElementById('show-hex').checked
             """,
             )
@@ -101,14 +116,14 @@ def run(result_path):
             """,
             )
             window.evaluate_js(
-                "document.querySelector('[data-view=check]').click(); "
+                "document.querySelector('nav [data-view=check]').click(); "
                 "document.getElementById('setup-results').open=true; "
                 "document.getElementById('run-check').click()"
             )
             wait_for("document.querySelectorAll('.check-row').length >= 5")
             check("Setup checks displayed", "!document.getElementById('view-check').hidden")
             window.evaluate_js("""
-                document.querySelector('[data-view=vpn]').click();
+                document.querySelector('nav [data-view=vpn]').click();
                 document.getElementById('vpn-role').value='responder';
                 document.getElementById('vpn-role').dispatchEvent(new Event('change'));
             """)
@@ -137,7 +152,10 @@ def run(result_path):
         except Exception as exc:
             results["error"] = str(exc)
         finally:
-            result_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
+            report = json.dumps(results, indent=2)
+            result_path.write_text(report, encoding="utf-8")
+            if sys.stdout is not None:
+                print(report, flush=True)  # Keep the diagnostic in CI if the executable fails.
             window.destroy()
 
     webview.start(verify, gui="edgechromium" if sys.platform == "win32" else None)

@@ -51,3 +51,18 @@ def test_plain_diagnostic_text_is_only_accepted_from_stderr():
 def test_reject_invalid_requests_before_cli_dispatch(data):
     with pytest.raises(ValueError):
         read_request(StringIO(data))
+
+
+def test_recovery_completion_is_structured_for_desktop_and_plain_for_cli(monkeypatch, capsys):
+    from pingo import cli
+
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr("pingo.network.unlock_linux", lambda _: None)
+    argv = ["unlock", "--table", "pingo_" + "1" * 32]
+    events = []
+    assert cli.main(argv, events=lambda kind, **kw: events.append({"event": kind, **kw})) == 0
+    records = list(iter_events(StringIO(json.dumps(events[0]) + "\n")))
+    assert records == [{"event": "log", "level": "info", "text": "Removed Pingo kill switch."}]
+    assert not capsys.readouterr().out
+    assert cli.main(argv) == 0
+    assert capsys.readouterr().out.strip() == records[0]["text"]

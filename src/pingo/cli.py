@@ -320,7 +320,10 @@ def main(argv=None, events=None, stop=None):
                 from .network import unlock_linux
 
                 unlock_linux(args.table)
-            print("Removed Pingo kill switch.")
+            if desktop_events:
+                emit("log", level="info", text="Removed Pingo kill switch.")
+            else:
+                print("Removed Pingo kill switch.")
             return 0
         config = Config.load(args.config)
         key = config.key()
